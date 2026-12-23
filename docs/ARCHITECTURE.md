@@ -1,11 +1,11 @@
 # Architecture
 
-Two stores, split by what the data is. The contract holds money, sealed limits and deals. Supabase holds descriptive data (listings, slots, profiles, Q&A, chat), reachable only through the relayer. Neither holds what the other owns. The contract and the TEE are the v1 ones, unchanged by the marketplace. Method names below are the shared contract; change only by PR. Design source: docs/superpowers/specs/2026-11-12-marketplace-pivot-design.md (Revision B).
+Two stores, split by what the data is. The contract holds money, sealed limits and deals. Postgres (Neon since 2026-12-23; Supabase before) holds descriptive data (listings, slots, profiles, Q&A, chat, photos), reachable only through the relayer. Neither holds what the other owns. The contract and the TEE are the v1 ones, unchanged by the marketplace. Method names below are the shared contract; change only by PR. Design source: docs/superpowers/specs/2026-11-12-marketplace-pivot-design.md (Revision B).
 
 ## Components
 - **SPA** (Vite + React + TS): shop and listing screens, key handling, ECIES encryption, polling (chat 3 s, inbox 10 s), reveal UI. A **signer abstraction** hides the two sign-in paths: a browser ed25519 key (Google or email) or a NEAR wallet's function-call key (NEAR Connect). The signer signs relayer requests and non-payable contract calls; payable calls go through the browser key or the wallet. Holds the seller's per-listing minimum and salts in localStorage. Uses the Supabase anon key for Auth only, never for tables.
-- **Supabase** (hosted): Auth (Google or email link), Postgres (`listings`, `slots`, and from migration 0002 `profiles`, `questions`, `messages`), Storage (bucket `listing-photos`). RLS on with no policies, grants revoked: only the relayer (service role) reads or writes tables. No Realtime. Never holds limits, salts or user keys. Tables: docs/DATA-MODEL.md.
-- **Relayer** (Node/TS, Hono): creates and funds `handle.<parent>.testnet` behind a Supabase JWT, serves the marketplace API (listings, photos, slots, claims, sync), questions, profiles, chat messages, the inbox, and proxies the AI assistant. Never sees limits or user keys (receives only the public key); it does hold the per-slot link tokens. Writes to Supabase with the service role.
+- **Postgres** (hosted on Neon, free plan, Frankfurt): `listings`, `slots`, `profiles`, `questions`, `messages`, `receipts` and `photos` (the image bytes), from `db/schema.sql`. Only the relayer holds the connection string. Never holds limits, salts or user keys. Tables: docs/DATA-MODEL.md. (Until 2026-12-23 this was Supabase, which also gave Google and email sign-in; see DECISIONS.md.)
+- **Relayer** (Node/TS, Hono): serves the marketplace API (listings, photo upload and serving, slots, claims, sync), questions, profiles, chat messages, the inbox, and proxies the AI assistant. Never sees limits or user keys (receives only the public key); it does hold the per-slot link tokens. Writes to Postgres through `relayer/src/pgStore.ts`.
 - **Deal contract** (Rust, near-sdk 5.30.1, unchanged v1): deal state, ciphertexts, commitments, OutLayer call and callback, escrow. Demo contract `blind-deal-1wxklib7.testnet`. One slot is one deal on it.
 - **OutLayer WASM** (Rust, wasm32-wasip2, unchanged v1): decrypts, compares, draws price, returns `{deal_id, matched, price}`. Runs in TDX on `outlayer.testnet`.
 - **NEAR AI Cloud** (Must): the product assistant, called only by the relayer. Should: browser-side E2EE chat completion that turns text into `{min}` or `{max}` (negotiator).
@@ -14,7 +14,7 @@ Two stores, split by what the data is. The contract holds money, sealed limits a
 ## Sequence
 Account creation (Google or email path) happens once before the first step. Wallet users skip it.
 ```
-Seller SPA    Relayer     Supabase    Contract    OutLayer/WASM    Buyer SPA
+Seller SPA    Relayer     Postgres    Contract    OutLayer/WASM    Buyer SPA
  |-sign in (Supabase Auth, or wallet key)-->|          |               |
  |-PUT /me/profile (signed)---------------->|-profile|              |
  |<-accountId-|            |            |            |               |
@@ -65,7 +65,7 @@ struct Deal {
   deadline_ns: Option<u64>,                    // set when Funded
 }
 ```
-In the marketplace the app passes the listing title and description to `create_deal` or a short placeholder (builder's call); the real descriptive data lives in Supabase.
+In the marketplace the app passes the listing title and description to `create_deal` or a short placeholder (builder's call); the real descriptive data lives in Postgres.
 
 **Units:** users enter Rupiah. Prices go into the TEE in Rupiah (integer string). The contract converts once, at Matched, at a fixed demo rate (`RP_PER_NEAR` = 100,000,000, written to `rp_per_near` by `new`; not a parameter, so a Rp 4.2M deal escrows 0.042 testnet NEAR; small on purpose because faucet limits are unverified), shown in the UI as "test rate". No oracle.
 Storage keys: `deals: LookupMap<u64, Deal>` (prefix `d`), `next_id: u64`, `tee_pubkey: Vec<u8>`, `outlayer: AccountId`, `project_id: String`, `rp_per_near: u128`, plus the delivery window (all set in `new`; no later setter, so no admin). The contract account pays storage for every deal, up to 10 per listing, so fund it before the seed and the demo. Entity diagram and state table: docs/DATA-MODEL.md.
@@ -135,14 +135,14 @@ Funding is a fixed small amount (set in env). The relayer account is funded from
 
 ## Auth
 **Signed requests** (`relayer/src/auth.ts`). Headers: `x-account-id`, `x-public-key`, `x-timestamp` (ms), `x-signature` (base64 ed25519). The signature covers the exact string `blind-deal-relayer:v1|{METHOD}|{path}|{sha256 hex of the raw body}|{timestamp}`, path without query. The relayer rejects a timestamp more than 5 minutes off (`MAX_SKEW_MS`), checks the signature, then checks on chain that the key belongs to the account (any access key, full or function-call; cached 60 s). 401 on any failure.
-**Supabase JWT, `POST /assistant` and `POST /listings/:id/questions` only.** A Google or email login has no NEAR account, because the app does not fund accounts (DECISIONS.md, 2026-11-13). It sends its Supabase access token as `Authorization: Bearer`; the relayer verifies it with Supabase and names the caller `supabase:<user id>`. Every other route needs a request signed by a NEAR account (a wallet user's own account).
+**Supabase JWT, `POST /assistant` and `POST /listings/:id/questions` only (switched off since 2026-12-23: the relayer has no verifier, so a bearer token answers 401).** A Google or email login has no NEAR account, because the app does not fund accounts (DECISIONS.md, 2026-11-13). It sends its Supabase access token as `Authorization: Bearer`; the relayer verifies it with Supabase and names the caller `supabase:<user id>`. Every other route needs a request signed by a NEAR account (a wallet user's own account).
 **Wallet function-call key.** NEAR Connect sign-in asks the wallet to add a function-call access key on the deal contract for the account. The browser keeps that key and signs relayer requests with it (the relayer accepts any access key of the account) and non-payable contract calls (`create_deal`, the seller's `submit_limit`, `cancel`, `confirm_received`). Payable calls (the buyer's round-completing `submit_limit` with the fee, `deposit`) go through the wallet. No relayer call is needed for wallet users.
 
 ## AI assistant
-The relayer receives `{listingId, question}`, loads the listing and its answered Q&A from Supabase, and calls NEAR AI Cloud with a system prompt: answer only from the given listing text and Q&A; never discuss price, offers or the seller's minimum; when the answer is not there, reply with a fixed "unknown" marker. The app turns that marker into an "Ask the seller" button that posts a question. The seller's answer shows on the listing and the assistant uses it from then on. The model never receives the minimum, because nothing on the server has it. Which NEAR AI model and the prompt wording within these rules are the builder's call. The key is the $10 NEAR Builders credit from nearbuilders.org/dashboard: a separate key that does not show in cloud.near.ai.
+The relayer receives `{listingId, question}`, loads the listing and its answered Q&A from Postgres, and calls NEAR AI Cloud with a system prompt: answer only from the given listing text and Q&A; never discuss price, offers or the seller's minimum; when the answer is not there, reply with a fixed "unknown" marker. The app turns that marker into an "Ask the seller" button that posts a question. The seller's answer shows on the listing and the assistant uses it from then on. The model never receives the minimum, because nothing on the server has it. Which NEAR AI model and the prompt wording within these rules are the builder's call. The key is the $10 NEAR Builders credit from nearbuilders.org/dashboard: a separate key that does not show in cloud.near.ai.
 
 ## Keys and secrets
-Env vars (relayer, as read by `relayer/src/env.ts`): `NEAR_RPC_URL`, `ALLOWED_ORIGIN`, `PORT` (default 8787), `CONTRACT_ID`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server-side only), `NEAR_AI_API_KEY` (optional, server-side only; without it `POST /assistant` answers 503). The relayer holds no NEAR key and funds no account: each wallet user pays their own fees. Build-time (app): `VITE_CONTRACT_ID`, `VITE_RELAYER_URL`, `VITE_TEE_PUBKEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (Auth only; it reads and writes no table). OutLayer payment key. Never in the repo: private keys, `.env`, the service role key, payment key, `~/.near-credentials`. Commit `.env.example` only. User keys exist only in the browser or the wallet; the relayer never holds them. A Google or email user can browse, ask the assistant and post a public question; listing, offering, the inbox and chat need a NEAR wallet (DECISIONS 2026-11-13).
+Env vars (relayer, as read by `relayer/src/env.ts`): `NEAR_RPC_URL`, `ALLOWED_ORIGIN`, `PORT` (default 8787), `CONTRACT_ID`, `DATABASE_URL` (server-side only), `PUBLIC_URL` (the relayer's own address, for photo URLs), `NEAR_AI_API_KEY` (optional, server-side only; without it `POST /assistant` answers 503). The relayer holds no NEAR key and funds no account: each wallet user pays their own fees. Build-time (app): `VITE_CONTRACT_ID`, `VITE_RELAYER_URL`, `VITE_TEE_PUBKEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (Google and email sign-in; unset on the hosted demo). OutLayer payment key. Never in the repo: private keys, `.env`, the service role key, payment key, `~/.near-credentials`. Commit `.env.example` only. User keys exist only in the browser or the wallet; the relayer never holds them. A Google or email user can browse, ask the assistant and post a public question; listing, offering, the inbox and chat need a NEAR wallet (DECISIONS 2026-11-13).
 
 ## Repo
 ```
@@ -150,18 +150,18 @@ contract/  Rust deal contract + tests (v1)
 tee/       OutLayer WASM + offline unit tests (v1)
 app/       Vite React SPA
 relayer/   Node/TS service (Hono): marketplace API, accounts, assistant
-supabase/migrations/  SQL: 0001 listings and slots, 0002 profiles, questions, messages
+db/schema.sql  the whole database schema, applied once to an empty database
 docs/      PRD, ARCHITECTURE, TEAM, DECISIONS, IDENTITY
 ```
 
 ## Environments, CI, deploy
-- Local: `cargo test`, `npm run dev` for app and relayer against testnet and the hosted Supabase project. No sandbox needed. Testnet only.
+- Local: `cargo test`, `npm run dev` for app and relayer against testnet and a Neon branch (or any Postgres with `db/schema.sql`). No sandbox needed. Testnet only.
 - CI (GitHub Actions, on PR): `cargo test` (contract, tee), typecheck, lint, build (app, relayer).
-- Supabase: one hosted project; schema lives in `supabase/migrations/`. How migrations are applied is the builder's call.
+- Postgres: Neon project `shake`, branch `main` for the demo and `dev` for tests; the schema is `db/schema.sql`.
 - Render: static site for `app/` (SPA rewrite to index.html, so `/@handle` resolves) and web service for `relayer/`, defined in `render.yaml`; secrets set with `sync: false`. Rollback: Render dashboard "Rollback" to the previous deploy; contract rollback is a new account redeploy plus env change (state is not migrated; acceptable for demo). Keep up until 2026-11-25.
 
 ## Seed and demo
-`npm run demo:seed` extends `scripts/roundtrip.mjs` and runs real testnet transactions through the TEE. It creates the demo shop `@demo` with several listings (the team's own photos of real items) and their slots: one listing with a deal that is matched, funded and Released (seller_min 4M, buyer_max 4.6M) and a short chat between the two accounts, one with a NoDeal result (5M against 4M), and the rest open with free slots. Supabase rows and chain state agree after a sync.
+`npm run demo:seed` extends `scripts/roundtrip.mjs` and runs real testnet transactions through the TEE. It creates the demo shop `@demo` with several listings (the team's own photos of real items) and their slots: one listing with a deal that is matched, funded and Released (seller_min 4M, buyer_max 4.6M) and a short chat between the two accounts, one with a NoDeal result (5M against 4M), and the rest open with free slots. Database rows and chain state agree after a sync.
 
 ## Stack
 | Item | Version | Why | Rejected |
@@ -173,8 +173,8 @@ docs/      PRD, ARCHITECTURE, TEAM, DECISIONS, IDENTITY
 | NEAR Connect (wallet login) | `@hot-labs/near-connect` 0.12.0 | One connector for Meteor, Intear, Nightly and others, testnet-capable, with a function-call key | Wallet selector variants not checked |
 | Vite + React + TS | UNVERIFIED version, pin at repo init | Matches brief | Next.js (no SSR need) |
 | eciesjs | UNVERIFIED version | Used by private-dao-example | Own crypto |
-| Supabase (hosted: Auth, Postgres, Storage) | n/a | Sign-in, listings, photos, Q&A and chat storage as configuration, behind the relayer | Relayer with SQLite on a Render disk; listings on-chain with photos on FastFS; Realtime (not needed, the app polls) |
-| @supabase/supabase-js | 2.119.0 (relayer); app version UNVERIFIED, pin at repo init | Official client; the app uses it for Auth only | Hand-rolled REST |
+| Neon Postgres (free plan; Supabase until 2026-12-23) | n/a | Listings, photos, Q&A and chat storage, behind the relayer; never pauses when idle | Relayer with SQLite on a Render disk; listings on-chain with photos on FastFS; Realtime (not needed, the app polls) |
+| postgres (porsager) | 4.3.0 (relayer) | Small, no native build, tagged-template SQL | @neondatabase/serverless (meant for serverless functions) |
 | Hono + @hono/node-server | 4.13.18 + 2.1.8 | Relayer HTTP, as in `relayer/package.json` | Serverless |
 | Render | n/a | Per brief | Vercel |
 | NEAR AI Cloud | `cloud-api.near.ai/v1` | Assistant (Must); E2EE inference with attestation (Should) | Local template parser (fallback) |
