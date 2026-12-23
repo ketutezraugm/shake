@@ -19,15 +19,20 @@ export type ListFilter = { q?: string; category?: Category; before?: string; lim
 export type NewProfile = { accountId: string; handle: string; auth: "email" | "wallet"; supabaseUserId: string | null };
 export type ProfileFields = Omit<UpdateProfileReq, "handle">;
 export type SlotRow = { dealId: number; buyerAccount: string | null };
+export type PhotoUpload = "ok" | "missing" | "forbidden" | "wrong-type" | "taken";
 
-/** Everything the routes need from the database; the only implementation talks to Supabase. */
+/** Everything the routes need from the database; the only implementation talks to Postgres. */
 export interface Store {
   list(filter: ListFilter): Promise<Listing[]>;
   get(id: string): Promise<Listing | null>;
   listBySeller(seller: string): Promise<Listing[]>;
   create(seller: string, req: CreateListingReq): Promise<Listing>;
-  /** Records a new photo path on the listing and returns where to upload it. */
+  /** Records a new photo path on the listing and returns where to upload it: a relayer URL carrying a one-photo token. */
   addPhoto(id: string, contentType: PhotoType): Promise<PhotoRes>;
+  /** Stores the bytes once, for the holder of the photo's token and with the type it asked for. */
+  putPhoto(path: string, token: string, contentType: string, data: Uint8Array<ArrayBuffer>): Promise<PhotoUpload>;
+  /** An uploaded photo, or null when the path is unknown or still waiting for its upload. */
+  photo(path: string): Promise<{ contentType: string; data: Uint8Array<ArrayBuffer> } | null>;
   addSlots(id: string, slots: SlotInput[]): Promise<void>;
   /** Deletes the listing with its slots, questions and photos. */
   remove(id: string): Promise<void>;

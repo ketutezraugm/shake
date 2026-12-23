@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChainDeal, ChainTx, NearReader } from "./near.js";
 import { HttpError } from "./errors.js";
-import type { NewProfile, ProfileFields, SlotRow, Store } from "./store.js";
+import type { NewProfile, PhotoUpload, ProfileFields, SlotRow, Store } from "./store.js";
 import type { Message, Profile, Question, Receipt } from "./types.js";
 import type { Listing, Negotiation } from "./types.js";
 
@@ -36,6 +36,9 @@ export class FakeStore implements Store {
   readonly questions: Question[] = [];
   readonly messages: Message[] = [];
   readonly receipts: Receipt[] = [];
+  readonly photos = new Map<string, { listingId: string; contentType: string; token: string; data: Uint8Array<ArrayBuffer> | null }>();
+
+  constructor(private readonly publicUrl = "http://relayer.test") {}
 
   private free(id: string) {
     return this.slots.filter((slot) => slot.listingId === id && slot.buyer === null).length;
@@ -79,9 +82,27 @@ export class FakeStore implements Store {
   }
 
   async addPhoto(id: string, contentType: string) {
-    const photoUrl = `https://photos.test/${id}/${this.listings.length}.${contentType.split("/")[1]}`;
+    const path = `${id}/${randomUUID()}.${contentType.split("/")[1]}`;
+    const token = randomUUID();
+    this.photos.set(path, { listingId: id, contentType, token, data: null });
+    const photoUrl = `${this.publicUrl}/photos/${path}`;
     this.listings.find((l) => l.id === id)?.photoUrls.push(photoUrl);
-    return { uploadUrl: `${photoUrl}?upload`, photoUrl };
+    return { uploadUrl: `${photoUrl}?token=${token}`, photoUrl };
+  }
+
+  async putPhoto(path: string, token: string, contentType: string, data: Uint8Array<ArrayBuffer>): Promise<PhotoUpload> {
+    const photo = this.photos.get(path);
+    if (!photo) return "missing";
+    if (photo.token !== token) return "forbidden";
+    if (photo.contentType !== contentType) return "wrong-type";
+    if (photo.data) return "taken";
+    photo.data = data;
+    return "ok";
+  }
+
+  async photo(path: string) {
+    const photo = this.photos.get(path);
+    return photo?.data ? { contentType: photo.contentType, data: photo.data } : null;
   }
 
   async addSlots(id: string, slots: { dealId: number; linkToken: string }[]) {
@@ -90,6 +111,7 @@ export class FakeStore implements Store {
 
   async remove(id: string) {
     this.listings.splice(this.listings.findIndex((l) => l.id === id), 1);
+    for (const [path, photo] of this.photos) if (photo.listingId === id) this.photos.delete(path);
     this.slots.splice(0, this.slots.length, ...this.slots.filter((s) => s.listingId !== id));
   }
 

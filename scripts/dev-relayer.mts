@@ -1,4 +1,4 @@
-// Local stand-in relayer for clicking through the whole flow before Supabase and sign-in (MK-10, MK-20) are live:
+// Local stand-in relayer for clicking through the whole flow without a database or wallet sign-in:
 // the real relayer app on in-memory fakes, deals read from the app dev server's mock chain, every key accepted.
 // DEV ONLY: it trusts the x-account-id header and forgets everything on restart.
 // Run: VITE_RELAYER_URL=http://localhost:8787 npm run dev -w app, then in another terminal: npm run dev:relayer
@@ -35,7 +35,7 @@ const near: NearReader = CONTRACT_ID
 
 const photos = new Map<string, { type: string; bytes: ArrayBuffer }>();
 
-/** Photos go to this process instead of Supabase storage. */
+/** Photos go to this process instead of the database. */
 class DevStore extends FakeStore {
   override async addPhoto(id: string) {
     const photoUrl = `${SELF}/dev-photos/${randomUUID()}`;
