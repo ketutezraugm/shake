@@ -37,6 +37,7 @@ export type Deps = {
 };
 
 const PAGE_SIZE = 20;
+const MAX_PHOTO_BYTES = 2_097_152;
 const REQUESTS_PER_MINUTE = 120;
 const HOUR_MS = 60 * 60 * 1000;
 const ASSISTANT_PER_ACCOUNT_PER_HOUR = 20;
@@ -171,6 +172,28 @@ export function createApp({ store, near, allowedOrigin, verifyJwt, chat, now = D
     const { contentType } = parsePhotoReq(body);
     if (listing.photoUrls.length >= MAX_PHOTOS) throw new HttpError(409, `at most ${MAX_PHOTOS} photos`);
     return c.json(await store.addPhoto(listing.id, contentType), 201);
+  });
+
+  // Unsigned on purpose: the token in the upload URL is the permission, as a signed storage URL was.
+  app.put("/photos/:listing/:file", async (c) => {
+    if (Number(c.req.header("content-length") ?? 0) > MAX_PHOTO_BYTES) throw new HttpError(413, "a photo is at most 2 MB");
+    const data = new Uint8Array(await c.req.arrayBuffer());
+    if (data.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, "a photo is at most 2 MB");
+    if (data.byteLength === 0) throw new HttpError(400, "the photo is empty");
+    const path = `${c.req.param("listing")}/${c.req.param("file")}`;
+    const result = await store.putPhoto(path, c.req.query("token") ?? "", c.req.header("content-type") ?? "", data);
+    if (result === "missing") throw new HttpError(404, "photo not found");
+    if (result === "forbidden") throw new HttpError(403, "wrong upload token");
+    if (result === "wrong-type") throw new HttpError(400, "the photo's type differs from the one asked for");
+    if (result === "taken") throw new HttpError(409, "this photo is already uploaded");
+    return c.body(null, 204);
+  });
+
+  app.get("/photos/:listing/:file", async (c) => {
+    const photo = await store.photo(`${c.req.param("listing")}/${c.req.param("file")}`);
+    if (!photo) throw new HttpError(404, "photo not found");
+    // The path holds a random id and a photo is uploaded once, so it never changes.
+    return c.body(photo.data, 200, { "content-type": photo.contentType, "cache-control": "public, max-age=31536000, immutable" });
   });
 
   app.post("/listings/:id/slots", async (c) => {

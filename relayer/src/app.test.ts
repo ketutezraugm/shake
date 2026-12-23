@@ -100,6 +100,58 @@ describe("listings", () => {
   });
 });
 
+describe("photos", () => {
+  const MAX_BYTES = 2_097_152;
+  const png = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+
+  /** Asks for an upload as the seller; returns the relayer paths to PUT to and to GET from. */
+  async function requestUpload(seller: Person, listingId: string, contentType = "image/png") {
+    const { json } = await call(seller, "POST", `/listings/${listingId}/photos`, { contentType });
+    const upload = new URL(json.uploadUrl);
+    return { upload: upload.pathname + upload.search, photo: new URL(json.photoUrl).pathname };
+  }
+
+  const put = (path: string, body: Uint8Array, contentType = "image/png") =>
+    app.request(path, { method: "PUT", headers: { "content-type": contentType }, body });
+
+  it("stores an upload once and serves it as immutable", async () => {
+    const seller = person("ann.test");
+    const { upload, photo } = await requestUpload(seller, (await newListing(seller)).id);
+
+    expect((await put(upload, png)).status).toBe(204);
+    const served = await app.request(photo);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    expect(served.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(new Uint8Array(await served.arrayBuffer())).toEqual(png);
+
+    expect((await put(upload, new Uint8Array([9]))).status).toBe(409);
+  });
+
+  it("refuses a wrong token and stores nothing", async () => {
+    const seller = person("ann.test");
+    const { upload, photo } = await requestUpload(seller, (await newListing(seller)).id);
+    expect((await put(upload.replace(/token=[^&]+/, "token=wrong"), png)).status).toBe(403);
+    expect((await app.request(photo)).status).toBe(404);
+  });
+
+  it("refuses a photo over 2 MB and a type other than the one asked for", async () => {
+    const seller = person("ann.test");
+    const { upload } = await requestUpload(seller, (await newListing(seller)).id);
+    expect((await put(upload, new Uint8Array(MAX_BYTES + 1))).status).toBe(413);
+    expect((await put(upload, png, "image/jpeg")).status).toBe(400);
+  });
+
+  it("forgets the photos of a deleted listing", async () => {
+    const seller = person("ann.test");
+    const listing = await newListing(seller);
+    const { upload, photo } = await requestUpload(seller, listing.id);
+    await put(upload, png);
+    await call(seller, "DELETE", `/listings/${listing.id}`);
+    expect((await app.request(photo)).status).toBe(404);
+  });
+});
+
 describe("slots", () => {
   async function register(seller: Person, listing: Listing, dealId: number, token: string) {
     return call(seller, "POST", `/listings/${listing.id}/slots`, { slots: [{ dealId, linkToken: token }] });
