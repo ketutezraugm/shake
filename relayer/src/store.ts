@@ -30,9 +30,9 @@ export interface Store {
   /** Records a new photo path on the listing and returns where to upload it: a relayer URL carrying a one-photo token. */
   addPhoto(id: string, contentType: PhotoType): Promise<PhotoRes>;
   /** Stores the bytes once, for the holder of the photo's token and with the type it asked for. */
-  putPhoto(path: string, token: string, contentType: string, data: Uint8Array): Promise<PhotoUpload>;
+  putPhoto(path: string, token: string, contentType: string, data: Uint8Array<ArrayBuffer>): Promise<PhotoUpload>;
   /** An uploaded photo, or null when the path is unknown or still waiting for its upload. */
-  photo(path: string): Promise<{ contentType: string; data: Uint8Array } | null>;
+  photo(path: string): Promise<{ contentType: string; data: Uint8Array<ArrayBuffer> } | null>;
   addSlots(id: string, slots: SlotInput[]): Promise<void>;
   /** Deletes the listing with its slots, questions and photos. */
   remove(id: string): Promise<void>;

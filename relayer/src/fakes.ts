@@ -36,7 +36,7 @@ export class FakeStore implements Store {
   readonly questions: Question[] = [];
   readonly messages: Message[] = [];
   readonly receipts: Receipt[] = [];
-  readonly photos = new Map<string, { listingId: string; contentType: string; token: string; data: Uint8Array | null }>();
+  readonly photos = new Map<string, { listingId: string; contentType: string; token: string; data: Uint8Array<ArrayBuffer> | null }>();
 
   constructor(private readonly publicUrl = "http://relayer.test") {}
 
@@ -90,7 +90,7 @@ export class FakeStore implements Store {
     return { uploadUrl: `${photoUrl}?token=${token}`, photoUrl };
   }
 
-  async putPhoto(path: string, token: string, contentType: string, data: Uint8Array): Promise<PhotoUpload> {
+  async putPhoto(path: string, token: string, contentType: string, data: Uint8Array<ArrayBuffer>): Promise<PhotoUpload> {
     const photo = this.photos.get(path);
     if (!photo) return "missing";
     if (photo.token !== token) return "forbidden";

@@ -7,7 +7,6 @@ import { HttpError } from "./errors.js";
 import type { ChainDeal, NearReader } from "./near.js";
 import { rateLimit } from "./rateLimit.js";
 import type { Store } from "./store.js";
-import type { JwtVerifier } from "./supabaseAuth.js";
 import type { ClaimRes, HistoryItem, Inbox, Listing, ListingPage, ReceiptKind, SellerListing, Shop } from "./types.js";
 import {
   MAX_PHOTOS,
@@ -24,6 +23,9 @@ import {
   parseLinkLogin,
   parseUpdateProfile,
 } from "./validate.js";
+
+/** Returns the user id for a Google or email login token, or null when it is not valid. */
+export type JwtVerifier = (token: string) => Promise<string | null>;
 
 export type Deps = {
   store: Store;

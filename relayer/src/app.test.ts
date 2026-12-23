@@ -111,7 +111,7 @@ describe("photos", () => {
     return { upload: upload.pathname + upload.search, photo: new URL(json.photoUrl).pathname };
   }
 
-  const put = (path: string, body: Uint8Array, contentType = "image/png") =>
+  const put = (path: string, body: Uint8Array<ArrayBuffer>, contentType = "image/png") =>
     app.request(path, { method: "PUT", headers: { "content-type": contentType }, body });
 
   it("stores an upload once and serves it as immutable", async () => {
