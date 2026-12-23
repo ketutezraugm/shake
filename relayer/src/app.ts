@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { answerQuestion, quota, type Chat } from "./assistant.js";
 import { createAuthenticator } from "./auth.js";
@@ -177,10 +178,10 @@ export function createApp({ store, near, allowedOrigin, verifyJwt, chat, now = D
   });
 
   // Unsigned on purpose: the token in the upload URL is the permission, as a signed storage URL was.
-  app.put("/photos/:listing/:file", async (c) => {
-    if (Number(c.req.header("content-length") ?? 0) > MAX_PHOTO_BYTES) throw new HttpError(413, "a photo is at most 2 MB");
+  // bodyLimit stops reading at the cap, for a declared length and for a chunked stream alike.
+  const photoLimit = bodyLimit({ maxSize: MAX_PHOTO_BYTES, onError: (c) => c.json({ error: "a photo is at most 2 MB" }, 413) });
+  app.put("/photos/:listing/:file", photoLimit, async (c) => {
     const data = new Uint8Array(await c.req.arrayBuffer());
-    if (data.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, "a photo is at most 2 MB");
     if (data.byteLength === 0) throw new HttpError(400, "the photo is empty");
     const path = `${c.req.param("listing")}/${c.req.param("file")}`;
     const result = await store.putPhoto(path, c.req.query("token") ?? "", c.req.header("content-type") ?? "", data);

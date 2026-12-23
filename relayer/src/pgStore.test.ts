@@ -35,6 +35,23 @@ describe.skipIf(!url)("pgStore on Postgres", { timeout: 30_000 }, () => {
     expect((await store.listBySeller(seller)).map((l) => l.id)).toContain(made.id);
   });
 
+  it("lists open listings by keyword and category, newest first, paged by created_at", async () => {
+    const word = `zq${Date.now()}`;
+    const make = async (title: string, category: "vehicles" | "fashion") => {
+      const made = await store.create(seller, { title, description: "Test row", category, maxRounds: 2, askingPrice: "1000" });
+      created.push(made.id);
+      return made;
+    };
+    const older = await make(`Old ${word} bike`, "vehicles");
+    const newer = await make(`New ${word} coat`, "fashion");
+
+    expect((await store.list({ q: word, limit: 20 })).map((l) => l.id)).toEqual([newer.id, older.id]);
+    expect((await store.list({ q: `${word}%`, limit: 20 })).map((l) => l.id)).toEqual([newer.id, older.id]);
+    expect((await store.list({ q: word, category: "vehicles", limit: 20 })).map((l) => l.id)).toEqual([older.id]);
+    expect((await store.list({ q: word, before: newer.createdAt, limit: 20 })).map((l) => l.id)).toEqual([older.id]);
+    expect((await store.list({ q: word, limit: 1 })).map((l) => l.id)).toEqual([newer.id]);
+  });
+
   it("stores a photo once, for its token and type, and drops it with the listing", async () => {
     const made = await listing();
     const { uploadUrl, photoUrl } = await store.addPhoto(made.id, "image/png");

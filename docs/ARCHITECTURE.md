@@ -173,7 +173,7 @@ docs/      PRD, ARCHITECTURE, TEAM, DECISIONS, IDENTITY
 | NEAR Connect (wallet login) | `@hot-labs/near-connect` 0.12.0 | One connector for Meteor, Intear, Nightly and others, testnet-capable, with a function-call key | Wallet selector variants not checked |
 | Vite + React + TS | UNVERIFIED version, pin at repo init | Matches brief | Next.js (no SSR need) |
 | eciesjs | UNVERIFIED version | Used by private-dao-example | Own crypto |
-| Neon Postgres (free plan; Supabase until 2026-12-23) | n/a | Listings, photos, Q&A and chat storage, behind the relayer; never pauses when idle | Relayer with SQLite on a Render disk; listings on-chain with photos on FastFS; Realtime (not needed, the app polls) |
+| Neon Postgres (free plan; Supabase until 2026-12-23) | n/a | Listings, photos, Q&A and chat storage, behind the relayer; sleeps when idle and wakes on the next query | Relayer with SQLite on a Render disk; listings on-chain with photos on FastFS; Realtime (not needed, the app polls) |
 | postgres (porsager) | 4.3.0 (relayer) | Small, no native build, tagged-template SQL | @neondatabase/serverless (meant for serverless functions) |
 | Hono + @hono/node-server | 4.13.18 + 2.1.8 | Relayer HTTP, as in `relayer/package.json` | Serverless |
 | Render | n/a | Per brief | Vercel |

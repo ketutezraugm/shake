@@ -142,6 +142,15 @@ describe("photos", () => {
     expect((await put(upload, png, "image/jpeg")).status).toBe(400);
   });
 
+  it("stops reading an upload stream at 2 MB instead of buffering it", { timeout: 5_000 }, async () => {
+    const seller = person("ann.test");
+    const { upload } = await requestUpload(seller, (await newListing(seller)).id);
+    const chunk = new Uint8Array(64 * 1024);
+    const endless = new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(chunk) });
+    const response = await app.request(upload, { method: "PUT", headers: { "content-type": "image/png" }, body: endless, duplex: "half" } as RequestInit);
+    expect(response.status).toBe(413);
+  });
+
   it("forgets the photos of a deleted listing", async () => {
     const seller = person("ann.test");
     const listing = await newListing(seller);
