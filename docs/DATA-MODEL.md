@@ -1,23 +1,23 @@
 # Data model
 
-Two stores hold data (marketplace pivot, Revision B, 2026-11-12; supersedes "no database" of 2026-11-10, to be recorded in DECISIONS.md). The contract is the source of truth for money, sealed limits and deals, and it is the v1 contract as deployed (`contract/src/lib.rs`, demo `blind-deal-1wxklib7.testnet`). Supabase holds descriptive data and is reachable only through the relayer. This page maps every piece of data to the one place it lives, so the contract, the TEE, the relayer, Supabase and the app encode the same shapes. Source: docs/superpowers/specs/2026-11-12-marketplace-pivot-design.md.
+Two stores hold data (marketplace pivot, Revision B, 2026-11-12; supersedes "no database" of 2026-11-10, to be recorded in DECISIONS.md). The contract is the source of truth for money, sealed limits and deals, and it is the v1 contract as deployed (`contract/src/lib.rs`, demo `blind-deal-1wxklib7.testnet`). Postgres (Neon since 2026-12-23, Supabase before) holds descriptive data and is reachable only through the relayer. This page maps every piece of data to the one place it lives, so the contract, the TEE, the relayer, the database and the app encode the same shapes. Source: docs/superpowers/specs/2026-11-12-marketplace-pivot-design.md.
 
 ## Where each piece of data lives
 
 | Store | Persistence | Owner | Holds | Never holds |
 |---|---|---|---|---|
 | Contract storage (on-chain) | Permanent, public | Ezra | `Config`, `Deal`, per-round ciphertexts and commitments, escrow state | Plaintext limits, salts, the TEE secret, photos |
-| Supabase (Postgres, Storage, Auth), relayer-only | Permanent, closed to the anon key | Harfi | `listings`, `slots` (with link tokens), `profiles`, `questions`, `messages`, bucket `listing-photos`, Auth users | Limits, salts, NEAR private keys, copies of deal state |
+| Postgres on Neon (`db/schema.sql`), relayer-only | Permanent; only the relayer has the connection string | Ezra | `listings`, `slots` (with link tokens), `profiles`, `questions`, `messages`, `receipts`, `photos` (image bytes) | Limits, salts, NEAR private keys, copies of deal state |
 | TEE (OutLayer WASM) | Memory for one execution | Ezra | Decrypted limits and salts, the `PROTECTED_` secret | Anything after the call returns |
-| Relayer (Node) | None, except in-memory rate-limit counters | Harfi | Request and response types (`relayer/src/types.ts`); the Supabase service role key (env) | Deal data, limits, user secret keys, assistant prompts after the call |
+| Relayer (Node) | None, except in-memory rate-limit counters | Harfi | Request and response types (`relayer/src/types.ts`); the database connection string (env) | Deal data, limits, user secret keys, assistant prompts after the call |
 | Browser (localStorage, URL) | Per device | Jose | ed25519 keypair (Google or email users) or the wallet's function-call key, the seller's minimum and per-round salts per listing, the buyer's link token and per-round salts | Nothing leaves it except public key, ciphertext and commit |
 | `docs/real-deals.md` | Markdown file | Harfi | Anonymised outcome log, if time allows | Names, limits. Not a table, keep it that way |
 
-There is no list-all-deals method. Deals are read by id only; the browse grid comes from Supabase. A `listings` row owns up to 10 `slots`; each slot is one pre-created on-chain deal (`deal_id`) with its link token and, once claimed, the buyer's account. A deal's state is always read from the contract by `deal_id`, never copied. Listing `status` is the one derived mirror (see States).
+There is no list-all-deals method. Deals are read by id only; the browse grid comes from Postgres. A `listings` row owns up to 10 `slots`; each slot is one pre-created on-chain deal (`deal_id`) with its link token and, once claimed, the buyer's account. A deal's state is always read from the contract by `deal_id`, never copied. Listing `status` is the one derived mirror (see States).
 
 ## ERD
 
-On-chain entities are uppercase. Supabase entities are lowercase.
+On-chain entities are uppercase. Postgres entities are lowercase.
 
 ```mermaid
 erDiagram
@@ -33,6 +33,7 @@ erDiagram
     listings ||--o{ slots : "up to 10"
     slots ||--|| DEAL : "slots.deal_id = contract deal id"
     listings ||--o{ questions : "listing_id"
+    listings ||--o{ photos : "listing_id, deleted with it"
     DEAL ||--o{ messages : "messages.deal_id = contract deal id"
     profiles ||--o{ questions : "asker_account"
     profiles ||--o{ messages : "sender_account"
@@ -102,7 +103,7 @@ erDiagram
         string title "1-100 bytes"
         string description "at most 1000 bytes"
         string category "electronics, fashion, home, vehicles, hobbies, other"
-        string_array photo_paths "at most 4, bucket listing-photos"
+        string_array photo_paths "at most 4, keys into photos"
         bigint asking_price "public, whole Rupiah, required (MK-15); the floor is never stored"
         i16 max_rounds "1 to 3, same on each slot's deal"
         string status "open, reserved, sold, closed"
@@ -115,6 +116,14 @@ erDiagram
         string link_token "never returned to the seller or to browse"
         string buyer_account "null until claimed, one slot per buyer per listing"
         timestamptz claimed_at
+    }
+    photos {
+        string path PK "listing id / random uuid . ext"
+        uuid listing_id FK
+        string content_type "image/jpeg, image/png or image/webp"
+        string upload_token "one upload, never returned after it"
+        bytea data "null until uploaded, at most 2 MB"
+        timestamptz created_at
     }
     questions {
         i64 id PK
@@ -147,7 +156,7 @@ Links between the stores: `slots.deal_id` equals the contract deal id; `messages
 
 ## Access (who reads and writes each table, through which endpoint)
 
-The anon Supabase key reads and writes no table: RLS is on with no policies and grants are revoked from `anon` and `authenticated` (migration 0001 for `listings` and `slots`, 0002 and 0005 for the rest). The app uses that key for Auth only. Every row below is reached by the relayer with the service role. `claim_slot` is revoked from every role but the service role.
+Only the relayer connects to the database; the app never does (on Supabase this was enforced with RLS and revoked `anon` grants, gone with the move to Neon). Every row below is reached by the relayer with the service role. `claim_slot` is revoked from every role but the service role.
 
 | Table or bucket | Read | Write |
 |---|---|---|
@@ -157,8 +166,8 @@ The anon Supabase key reads and writes no table: RLS is on with no policies and 
 | `questions` | Anyone: `GET /listings/:id/questions` (answered only). The seller and asker see unanswered ones through `GET /me/inbox` | `POST /listings/:id/questions` (signed); `POST /questions/:id/answer` (the listing's seller only) |
 | `messages` | `GET /deals/:dealId/messages` (the deal's seller or buyer, deal Matched or later) | `POST /deals/:dealId/messages` (same rule) |
 | `receipts` | The deal's seller and buyer: `GET /me/history` (one row per deal they bought or sold, with its receipts) | `POST /deals/:dealId/receipts` (the deal's seller or buyer; the relayer looks the transaction up on chain first). Migration 0005, `(deal_id, kind)` is unique |
-| Storage `listing-photos` | Public read | Upload through the signed URL from `POST /listings/:id/photos`; JPEG, PNG or WebP, 2 MB each |
-| Auth users | Supabase | Supabase Auth; the relayer reads the user from the JWT |
+| `photos` | Anyone: `GET /photos/:listing/:file` (served by the relayer, cached as immutable) | `PUT` to the upload URL from `POST /listings/:id/photos`, which carries a one-photo token; once only; JPEG, PNG or WebP, 2 MB each; deleted with the listing |
+| Auth users | Supabase, until 2026-12-23 | Switched off: the hosted demo signs in with a NEAR wallet only |
 
 Full-text search covers `listings.title` and `listings.description` (ranking is the builder's call). Each rule needs a test, including one with a third account and one with the anon key.
 
