@@ -115,7 +115,9 @@ select {
   transition: opacity var(--dur-instant) var(--ease-std);
 }
 
-.primary:disabled {
+.primary:disabled,
+.outline-button:disabled,
+.auth-email input:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }

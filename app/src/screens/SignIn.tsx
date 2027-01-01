@@ -136,7 +136,11 @@ export function SignIn() {
         </p>
       )}
 
-      <p className="hint auth-foot">Google or email lets you browse and ask questions. Selling and making offers need a NEAR wallet. Testnet only, no real money.</p>
+      <p className="hint auth-foot">
+        {loginUnavailable
+          ? "Browsing needs no sign-in. Asking, selling and making offers need a NEAR wallet. Testnet only, no real money."
+          : "Google or email lets you browse and ask questions. Selling and making offers need a NEAR wallet. Testnet only, no real money."}
+      </p>
     </main>
   );
 }
