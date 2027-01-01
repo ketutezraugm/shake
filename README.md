@@ -63,7 +63,7 @@ Every item shows a photo and an asking price. The seller's lowest price is never
 | Seller shops linked from a bio (`/@name`) | Built: listings with photos, a shop hub with orders and sales | [`app/src/screens/Profile.tsx`](app/src/screens/Profile.tsx), [`app/src/screens/Orders.tsx`](app/src/screens/Orders.tsx) |
 | AI product assistant and public Q&A | Built: needs a NEAR AI key on the relayer; falls back to "Ask the seller" without one | [`app/src/screens/Assistant.tsx`](app/src/screens/Assistant.tsx), [`app/src/qa.ts`](app/src/qa.ts) |
 | Chat after a deal | **Built** | [`app/src/screens/Chat.tsx`](app/src/screens/Chat.tsx), [`app/src/inbox.ts`](app/src/inbox.ts) |
-| Sign-in with Google, email or a NEAR wallet | Built: browsing and asking need any sign-in; selling and buying need a NEAR account | [`app/src/auth.ts`](app/src/auth.ts), [`app/src/wallet.ts`](app/src/wallet.ts) |
+| Sign-in with Google, email or a NEAR wallet | Built; the hosted demo is NEAR wallet only since December 2026 (Google and email need an auth provider again). Browsing needs no sign-in; asking, selling and buying need a NEAR account | [`app/src/auth.ts`](app/src/auth.ts), [`app/src/wallet.ts`](app/src/wallet.ts) |
 | Proof that a result came from the pinned WASM | Not built: see [Honest limits](#honest-limits) | — |
 
 ## Architecture
@@ -78,15 +78,16 @@ Every item shows a photo and an asking price. The seller's lowest price is never
            │ listings, photos, questions, chat                │ asks, once per round
            ▼                                                  ▼
  ┌──────────────────────┐                      ┌──────────────────────────────┐
- │ relayer + Supabase   │                      │ OutLayer sealed machine      │
+ │ relayer + Postgres   │                      │ OutLayer sealed machine      │
  │ (no limits, no keys) │                      │ decrypts both, compares,     │
  └──────────────────────┘                      │ returns only deal / no deal  │
                                                └──────────────────────────────┘
 ```
 
-**Money and secrets live on the chain; everything descriptive lives in Supabase.** The contract
+**Money and secrets live on the chain; everything descriptive lives in Postgres.** The contract
 holds sealed limits, commitments, deal state and escrowed NEAR. Listings, photos, questions and
-chat live in Supabase, reached only through the relayer, which never sees a limit or a user's key.
+chat live in a Postgres database (Neon), reached only through the relayer, which never sees a limit
+or a user's key.
 
 ## Deal flow
 
@@ -166,8 +167,9 @@ CI runs all of these on every pull request ([`.github/workflows/ci.yml`](.github
 
 ## Run it against the real testnet
 
-The real path needs a Supabase project, a NEAR testnet wallet and an OutLayer deployment. Copy
-`.env.example` to `.env`; it lists every variable and which side reads it.
+The real path needs a Postgres database (the demo uses a free Neon project), a NEAR testnet wallet
+and an OutLayer deployment. Apply [`db/schema.sql`](db/schema.sql) once, then copy `.env.example`
+to `.env`; it lists every variable and which side reads it.
 
 - `VITE_TEE_PUBKEY` is the public key the app seals offers to. It is not secret, and it must match
   the sealed machine's key.
@@ -182,7 +184,7 @@ The real path needs a Supabase project, a NEAR testnet wallet and an OutLayer de
 | Sealing limits in the browser, commitments on the chain | Real on testnet |
 | Matching inside OutLayer (Intel TDX), hash-pinned WASM | Real on testnet |
 | Escrow, release on **Received**, refund after the deadline | Real: testnet NEAR moves through the contract |
-| Listings, photos, Q&A, chat | Real: Supabase through the relayer |
+| Listings, photos, Q&A, chat | Real: Postgres (Neon) through the relayer |
 | AI product assistant | Real with a NEAR AI key on the relayer |
 | Rupiah to NEAR conversion | Simulated: a fixed demo rate |
 | Local mode (`npm run dev:relayer`) | Simulated chain in the browser, for trying the flow without keys |
@@ -225,10 +227,10 @@ The real path needs a Supabase project, a NEAR testnet wallet and an OutLayer de
 | Folder | Role |
 | --- | --- |
 | [`app`](app) | The website: React and Vite, sealing, offers, escrow, shops, chat |
-| [`relayer`](relayer) | The server between the app and Supabase; never sees a limit or a key |
+| [`relayer`](relayer) | The server between the app and the database; never sees a limit or a key |
 | [`contract`](contract) | NEAR deal and escrow contract (Rust) |
 | [`tee`](tee) | The sealed-machine program that runs on OutLayer (Rust, WASM) |
-| [`supabase`](supabase) | Database migrations |
+| [`db`](db) | The database schema |
 | [`seed`](seed) | Demo listings and photos |
 | [`scripts`](scripts) | Deploy, freeze check and live round-trip scripts |
 | [`docs`](docs) | Architecture, data model, decisions, product spec |

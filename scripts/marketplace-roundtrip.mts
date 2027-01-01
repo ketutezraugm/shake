@@ -1,7 +1,7 @@
 // Real testnet check of the marketplace path (MK-07): a listing with slots, a buyer claiming one, OutLayer matching,
 // escrow, and the relayer's sync. The chain and OutLayer are live; the relayer runs in-process. By default it uses an
-// in-memory store; with SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY set (read from relayer/.env) it uses the real
-// Supabase store and deletes the listings it created when it finishes (MK-07's Supabase half, needs migrations 0001-0003).
+// in-memory store; with DATABASE_URL set (read from relayer/.env; point it at a test branch) it uses the real
+// Postgres store and deletes the listings it created when it finishes (needs db/schema.sql applied).
 // Run: npx tsx scripts/marketplace-roundtrip.mts
 // Env (optional): CONTRACT_ID, TEE_PUBKEY, SELLER_ID, BUYER_ID (accounts whose keys are in ~/.near-credentials/testnet,
 // since the faucet rate-limits new ones), SELLER_LIMIT and BUYER_LIMIT (Rupiah, default 4000000 and 4600000).
@@ -12,11 +12,11 @@ import { nearClient } from "../app/src/nearClient";
 import { sealLimit } from "../app/src/crypto";
 import { keySigner, type Signer } from "../app/src/signer";
 import { createSlots, resubmitSeller } from "../app/src/slots";
-import { createClient } from "@supabase/supabase-js";
+import postgres from "postgres";
 import { createApp } from "../relayer/src/app";
 import { FakeStore } from "../relayer/src/fakes";
 import { rpcNearReader } from "../relayer/src/near";
-import { supabaseStore } from "../relayer/src/supabaseStore";
+import { pgStore } from "../relayer/src/pgStore";
 
 const chain = {
   contractId: process.env.CONTRACT_ID ?? "blind-deal-1wxklib7.testnet",
@@ -40,9 +40,9 @@ Object.assign(globalThis, {
 try {
   process.loadEnvFile("relayer/.env");
 } catch {}
-const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = process.env;
-const live = Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
-const store = live ? supabaseStore(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!) : new FakeStore();
+const { DATABASE_URL } = process.env;
+const live = Boolean(DATABASE_URL);
+const store = live ? pgStore(DATABASE_URL!, RELAYER) : new FakeStore();
 const createdListings: string[] = [];
 let retries = 0;
 const relayer = createApp({ store, near: rpcNearReader(chain.rpcUrl, chain.contractId), allowedOrigin: "*" });
@@ -154,7 +154,7 @@ async function play(title: string, slots: number, minimum: string, maximum: stri
   return { listingId, dealId, deal, waitedS: Math.round((Date.now() - started) / 1000) };
 }
 
-console.log(`contract ${chain.contractId}, seller ${SELLER_ID}, buyer ${BUYER_ID}, store ${live ? "SUPABASE (live)" : "in-memory"}`);
+console.log(`contract ${chain.contractId}, seller ${SELLER_ID}, buyer ${BUYER_ID}, store ${live ? "POSTGRES (live)" : "in-memory"}`);
 
 console.log("A: overlapping limits");
 const a = await play("Roundtrip camera", 2, sellerLimit, buyerLimit);
@@ -243,9 +243,12 @@ console.log(`claim on a cancelled slot answered ${claimDead.status}`);
 
 if (live && createdListings.length > 0) {
   // Slots cascade with their listing; only the rows this run created are removed.
-  const db = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
-  const { error } = await db.from("listings").delete().in("id", createdListings);
-  console.log(error ? `cleanup failed: ${error.message}` : `cleanup: removed ${createdListings.length} test listings`);
+  const sql = postgres(DATABASE_URL!, { onnotice: () => undefined });
+  // A receipt pins its slot, so this run's receipts go before its listings.
+  await sql`delete from receipts where deal_id in (select deal_id from slots where listing_id in ${sql(createdListings)})`;
+  const removed = await sql`delete from listings where id in ${sql(createdListings)} returning id`;
+  await sql.end();
+  console.log(`cleanup: removed ${removed.length} test listings`);
 }
 
 if (retries > 0) console.log(`matcher retries handled: ${retries}`);
